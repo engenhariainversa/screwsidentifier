@@ -433,7 +433,13 @@ async def train(body: TrainBody):
         X, y, skipped = dataset.load_features(cfg)
         if len(X) == 0:
             raise ValueError("Nenhuma imagem válida no dataset (verifique a segmentação).")
-        info = classifier.train(body.model, X, y, use_size=bool(cfg.get("use_size_features", False)))
+        info = classifier.train(
+            body.model,
+            X,
+            y,
+            use_size=bool(cfg.get("use_size_features", False)),
+            use_appearance=bool(cfg.get("use_appearance_features", True)),
+        )
         return info, skipped
 
     try:

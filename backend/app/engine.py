@@ -58,9 +58,9 @@ def detect_objects(frame: np.ndarray, cfg: dict, model: ActiveModel):
     roi = frame[y : y + h, x : x + w]
     mask = segment(roi, cfg)
     if cfg.get("multi_object", True):
-        dets = find_parts(mask, cfg)
+        dets = find_parts(mask, cfg, roi)
     else:
-        single = find_part(mask, cfg)
+        single = find_part(mask, cfg, roi)
         dets = [] if single.status == "empty" else [single]
     dets.sort(key=lambda d: (d.bbox[0], d.bbox[1]))  # numeração estável: esquerda → direita
 

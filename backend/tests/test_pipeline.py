@@ -97,7 +97,8 @@ def test_novelty_rejects_unknown_shape(tmp_path, monkeypatch):
         for label, img in (("arruela", washer(r=r)), ("porca", nut(r=r, angle=a)), ("parafuso", screw(a))):
             X.append(analyze_image(img, CFG)[0].features)
             y.append(label)
-    classifier.train("knn", np.array(X), np.array(y))
+    # só forma: nas imagens sintéticas (cores chapadas) cor/textura não têm o que medir
+    classifier.train("knn", np.array(X), np.array(y), use_appearance=False)
     model = classifier.ActiveModel()
     model.load("knn")
 
@@ -340,3 +341,34 @@ def test_outro_class_means_not_a_part_and_is_left_out_of_counts():
     assert describe_detection("ok", other, True)[0] == "Não é peça"
     objs = [{"status": "ok", "prediction": other}, {"status": "ok", "prediction": nut}]
     assert count_labels(objs) == {"porca": 1}
+
+
+def test_appearance_features_see_threads_and_material():
+    from app.vision import APPEARANCE_FEATURES, FEATURE_NAMES, appearance_features
+
+    def rod(threaded: bool, color=(150, 150, 150)):
+        img = np.full((200, 400, 3), (30, 200, 230), np.uint8)
+        cv2.rectangle(img, (50, 85), (350, 115), color, -1)
+        if threaded:  # frisos: faixas escuras a cada 6 px, e a borda serrilhada
+            for x in range(50, 350, 6):
+                cv2.line(img, (x, 83), (x, 117), (70, 70, 70), 2)
+        mask = cv2.inRange(img, (31, 0, 0), (255, 255, 255))
+        contour = max(cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)[0], key=cv2.contourArea)
+        return dict(zip(APPEARANCE_FEATURES, appearance_features(img, contour, [])))
+
+    screw, pin = rod(True), rod(False)
+    assert screw["frisos_brilho"] > 2 * pin["frisos_brilho"]
+    assert screw["textura_bordas"] > pin["textura_bordas"]
+    plastic = rod(False, color=(250, 250, 250))
+    assert plastic["cor_brilho_relativo"] > pin["cor_brilho_relativo"]
+    assert len(FEATURE_NAMES) == 16 + len(APPEARANCE_FEATURES)
+
+
+def test_old_model_feature_indices_still_valid_and_appearance_toggle():
+    from app.classifier import feature_indices
+    from app.vision import APPEARANCE_FEATURES, FEATURE_NAMES
+
+    shape_only = feature_indices(False, use_appearance=False)
+    assert all(FEATURE_NAMES[i] not in APPEARANCE_FEATURES for i in shape_only)
+    assert max(shape_only) < 16  # modelos antigos (16 features) continuam indexando certo
+    assert len(feature_indices(False, True)) == len(shape_only) + len(APPEARANCE_FEATURES)

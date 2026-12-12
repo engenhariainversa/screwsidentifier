@@ -19,6 +19,18 @@ FEATURE_NAMES = [
     "razao_area_furos",
     *[f"hu{i}" for i in range(1, 8)],
 ]
+# Features de aparência, medidas na imagem dentro do contorno (não só na silhueta).
+APPEARANCE_FEATURES = [
+    "cor_saturacao",       # metal é cinza (baixa); plástico colorido/dourado é alta
+    "cor_brilho_relativo",  # brilho da peça / brilho do fundo ao redor
+    "cor_contraste",        # variação de brilho interna: reflexos de metal são fortes
+    "textura_bordas",       # densidade de bordas (Canny) por área: frisos, faces, rosca
+    "textura_gradiente",    # intensidade média do gradiente (Sobel), normalizada pelo brilho
+    "textura_lbp",          # entropia do histograma LBP: liso (baixa) x texturizado (alta)
+    "frisos_brilho",        # periodicidade do brilho ao longo do eixo maior (rosca)
+    "frisos_contorno",      # periodicidade da largura ao longo do eixo maior (borda serrilhada)
+]
+FEATURE_NAMES += APPEARANCE_FEATURES
 
 
 @dataclass
@@ -203,6 +215,100 @@ def extract_features(contour: np.ndarray, holes: list[np.ndarray]) -> np.ndarray
     )
 
 
+def _lbp_entropy(gray: np.ndarray, region: np.ndarray) -> float:
+    """Entropia (0–1) do histograma de LBP uniforme (8 vizinhos, raio 1) dentro da região."""
+    g = gray.astype(np.int16)
+    c = g[1:-1, 1:-1]
+    offsets = [(-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)]
+    bits = np.stack([(g[1 + dy : g.shape[0] - 1 + dy, 1 + dx : g.shape[1] - 1 + dx] >= c) for dy, dx in offsets])
+    transitions = (bits != np.roll(bits, 1, axis=0)).sum(axis=0)
+    ones = bits.sum(axis=0)
+    code = np.where(transitions <= 2, ones, 9)  # 0..8 uniformes, 9 = não uniforme
+    vals = code[region[1:-1, 1:-1]]
+    if vals.size == 0:
+        return 0.0
+    hist = np.bincount(vals.ravel(), minlength=10).astype(np.float64)
+    p = hist[hist > 0] / hist.sum()
+    return float(-(p * np.log(p)).sum() / np.log(10))
+
+
+def _periodicity(profile: np.ndarray) -> float:
+    """Força (0–1) do pico periódico de um perfil 1D, em períodos de 3 px até 1/4 do comprimento.
+
+    Tira a tendência (média móvel) para sobrar só a oscilação curta, como a dos frisos da rosca.
+    """
+    n = len(profile)
+    if n < 16:
+        return 0.0
+    k = max(5, (n // 8) | 1)
+    trend = np.convolve(np.pad(profile, k // 2, mode="edge"), np.ones(k) / k, mode="valid")[:n]
+    x = (profile - trend) * np.hanning(n)
+    power = np.abs(np.fft.rfft(x)) ** 2
+    freqs = np.fft.rfftfreq(n)
+    band = (freqs >= 4.0 / n) & (freqs <= 1.0 / 3.0)
+    total = power[1:].sum()
+    if not band.any() or total <= 1e-9:
+        return 0.0
+    return float(power[band].max() / total)
+
+
+def _axis_profiles(gray: np.ndarray, region: np.ndarray, contour: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Perfis de brilho médio e de largura ao longo do eixo maior da peça (alinhado na horizontal)."""
+    (cx, cy), (rw, rh), ang = cv2.minAreaRect(contour)
+    if rw < rh:
+        rw, rh, ang = rh, rw, ang + 90
+    M = cv2.getRotationMatrix2D((cx, cy), ang, 1.0)
+    L, S = int(rw) + 4, int(rh) + 4
+    M[0, 2] += L / 2 - cx
+    M[1, 2] += S / 2 - cy
+    g = cv2.warpAffine(gray, M, (L, S), flags=cv2.INTER_LINEAR)
+    m = cv2.warpAffine(region.astype(np.uint8), M, (L, S), flags=cv2.INTER_NEAREST) > 0
+    width = m.sum(axis=0).astype(np.float64)
+    cols = width > 0
+    bright = np.where(cols, (g * m).sum(axis=0) / np.maximum(width, 1), 0.0)
+    return bright[cols], width[cols]
+
+
+def appearance_features(img_bgr: np.ndarray, contour: np.ndarray, holes: list[np.ndarray]) -> np.ndarray:
+    """Cor, textura e frisos medidos na imagem, só nos pixels da peça (sem furos e sem a borda)."""
+    x, y, w, h = cv2.boundingRect(contour)
+    pad = max(6, int(0.1 * max(w, h)))
+    H, W = img_bgr.shape[:2]
+    x0, y0, x1, y1 = max(x - pad, 0), max(y - pad, 0), min(x + w + pad, W), min(y + h + pad, H)
+    crop = img_bgr[y0:y1, x0:x1]
+    off = np.array([[x0, y0]])
+    full = np.zeros(crop.shape[:2], np.uint8)
+    cv2.drawContours(full, [contour - off], -1, 255, -1)
+    for hole in holes:
+        cv2.drawContours(full, [hole - off], -1, 0, -1)
+    # tira 2 px da borda: ali a cor mistura peça e fundo
+    inner = cv2.erode(full, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))) > 0
+    if inner.sum() < 30:
+        inner = full > 0
+    ring = (cv2.dilate(full, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))) == 0)
+
+    hsv = cv2.cvtColor(crop, cv2.COLOR_BGR2HSV)
+    s, v = hsv[..., 1].astype(np.float64), hsv[..., 2].astype(np.float64)
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    v_in = v[inner]
+    v_bg = float(np.median(v[ring])) if ring.any() else 255.0
+    sat = float(s[inner].mean() / 255.0)
+    bright_rel = float(v_in.mean() / max(v_bg, 1.0))
+    contrast = float(v_in.std() / max(v_in.mean(), 1.0))
+
+    edges = cv2.Canny(cv2.GaussianBlur(gray, (3, 3), 0), 40, 120) > 0
+    edge_density = float(edges[inner].mean())
+    gx = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+    gy = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3)
+    grad = float(np.sqrt(gx * gx + gy * gy)[inner].mean() / max(float(gray[inner].mean()), 1.0))
+    lbp = _lbp_entropy(gray, inner)
+
+    bright, width = _axis_profiles(gray.astype(np.float32), full > 0, contour - off)
+    threads_b = _periodicity(bright) if len(bright) else 0.0
+    threads_w = _periodicity(width) if len(width) else 0.0
+    return np.array([sat, bright_rel, contrast, edge_density, grad, lbp, threads_b, threads_w], dtype=np.float64)
+
+
 def _contours(mask: np.ndarray):
     contours, hierarchy = cv2.findContours(mask, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_NONE)
     if not contours or hierarchy is None:
@@ -212,7 +318,7 @@ def _contours(mask: np.ndarray):
     return contours, hierarchy, outer
 
 
-def _evaluate(idx: int, contours, hierarchy, shape: tuple[int, ...], cfg: dict) -> Detection:
+def _evaluate(idx: int, contours, hierarchy, shape: tuple[int, ...], cfg: dict, img: np.ndarray | None = None) -> Detection:
     """Aplica os filtros (pequena / cortada pela borda) e extrai features de um contorno externo."""
     contour = contours[idx]
     area = cv2.contourArea(contour)
@@ -236,23 +342,25 @@ def _evaluate(idx: int, contours, hierarchy, shape: tuple[int, ...], cfg: dict) 
         det.status = "cut"
         return det
 
-    det.features = extract_features(contour, holes)
+    shape_feats = extract_features(contour, holes)
+    look = appearance_features(img, contour, holes) if img is not None else np.zeros(len(APPEARANCE_FEATURES))
+    det.features = np.concatenate([shape_feats, look])
     return det
 
 
-def find_part(mask: np.ndarray, cfg: dict) -> Detection:
+def find_part(mask: np.ndarray, cfg: dict, img: np.ndarray | None = None) -> Detection:
     """Modo da atividade: considera só o maior contorno da ROI."""
     contours, hierarchy, outer = _contours(mask)
     if not outer:
         return Detection(status="empty")
     idx = max(outer, key=lambda i: cv2.contourArea(contours[i]))
-    return _evaluate(idx, contours, hierarchy, mask.shape, cfg)
+    return _evaluate(idx, contours, hierarchy, mask.shape, cfg, img)
 
 
 MAX_OBJECTS = 20
 
 
-def find_parts(mask: np.ndarray, cfg: dict) -> list[Detection]:
+def find_parts(mask: np.ndarray, cfg: dict, img: np.ndarray | None = None) -> list[Detection]:
     """Modo multi-objeto: avalia cada contorno externo relevante (do maior para o menor).
 
     Contornos menores que 25% da área mínima são tratados como ruído e ignorados;
@@ -262,10 +370,10 @@ def find_parts(mask: np.ndarray, cfg: dict) -> list[Detection]:
     noise = 0.25 * float(cfg.get("min_area", 1500))
     outer = [i for i in outer if cv2.contourArea(contours[i]) >= noise]
     outer.sort(key=lambda i: cv2.contourArea(contours[i]), reverse=True)
-    return [_evaluate(i, contours, hierarchy, mask.shape, cfg) for i in outer[:MAX_OBJECTS]]
+    return [_evaluate(i, contours, hierarchy, mask.shape, cfg, img) for i in outer[:MAX_OBJECTS]]
 
 
 def analyze_image(img_bgr: np.ndarray, cfg: dict) -> tuple[Detection, np.ndarray]:
     """Analisa uma imagem já recortada (ROI ou foto do dataset)."""
     mask = segment(img_bgr, cfg)
-    return find_part(mask, cfg), mask
+    return find_part(mask, cfg, img_bgr), mask

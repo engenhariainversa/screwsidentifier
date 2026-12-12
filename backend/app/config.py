@@ -28,6 +28,7 @@ DEFAULTS: dict = {
     "border_margin": 2,  # px de tolerância para considerar "cortada pela borda"
     "min_confidence": 0.8,  # abaixo disso: "objeto detectado, mas não identificado"
     "use_size_features": False,  # área/perímetro/diâmetro dependem da distância da câmera
+    "use_appearance_features": True,  # cor, textura e frisos medidos dentro do contorno
     "multi_object": True,  # False = só o maior contorno (como no enunciado)
     "novelty_check": True,  # rejeita formas longe de tudo que há no dataset
     "novelty_tolerance": 2.0,  # 1.0 = rígido; maior = aceita formas mais diferentes

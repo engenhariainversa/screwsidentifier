@@ -18,6 +18,7 @@ export type Config = {
   min_confidence: number;
   multi_object: boolean;
   use_size_features: boolean;
+  use_appearance_features: boolean;
   novelty_check: boolean;
   novelty_tolerance: number;
   active_model: string | null;

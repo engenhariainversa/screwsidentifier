@@ -26,6 +26,16 @@ const FEATURE_LABEL: Record<string, string> = {
 };
 const MAIN_FEATURES = Object.keys(FEATURE_LABEL);
 const HU = ["hu1", "hu2", "hu3", "hu4", "hu5", "hu6", "hu7"];
+const APPEARANCE_LABEL: Record<string, string> = {
+  cor_saturacao: "Saturação",
+  cor_brilho_relativo: "Brilho / fundo",
+  cor_contraste: "Contraste interno",
+  textura_bordas: "Densidade de bordas",
+  textura_gradiente: "Gradiente",
+  textura_lbp: "Entropia LBP",
+  frisos_brilho: "Frisos (brilho)",
+  frisos_contorno: "Frisos (contorno)",
+};
 
 function fmt(key: string, v: number | undefined) {
   if (v === undefined) return "—";
@@ -153,6 +163,17 @@ export function ResultPanel({ result, classes, minConfidence, onTeach }: Props) 
             </div>
           ))}
         </dl>
+        <details className="mt-3 text-xs">
+          <summary className="cursor-pointer text-zinc-500 hover:text-zinc-300">Cor, textura e frisos</summary>
+          <dl className={`mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 ${stale ? "opacity-50" : ""}`}>
+            {Object.entries(APPEARANCE_LABEL).map(([k, label]) => (
+              <div key={k} className="flex justify-between gap-2">
+                <dt className="truncate text-zinc-400">{label}</dt>
+                <dd className="tabular-nums">{fmt(k, feats?.[k])}</dd>
+              </div>
+            ))}
+          </dl>
+        </details>
         <details className="mt-3 text-xs">
           <summary className="cursor-pointer text-zinc-500 hover:text-zinc-300">Momentos de Hu</summary>
           <dl className={`mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 ${stale ? "opacity-50" : ""}`}>

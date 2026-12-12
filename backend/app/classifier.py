@@ -19,7 +19,7 @@ from sklearn.svm import SVC
 from sklearn.tree import DecisionTreeClassifier
 
 from .config import MODELS_DIR
-from .vision import FEATURE_NAMES
+from .vision import APPEARANCE_FEATURES, FEATURE_NAMES
 
 MODEL_LABELS = {
     "knn": "k-NN",
@@ -51,14 +51,19 @@ def make_estimator(name: str, min_class_count: int):
 SIZE_FEATURES = {"area", "perimetro", "diametro_equivalente"}
 
 
-def feature_indices(use_size: bool) -> list[int]:
+def feature_indices(use_size: bool, use_appearance: bool = True) -> list[int]:
     """Índices das features usadas. Sem tamanho, a classificação só olha a forma
-    e fica invariante à distância da câmera (parafuso curto ou longo = parafuso)."""
-    return [i for i, n in enumerate(FEATURE_NAMES) if use_size or n not in SIZE_FEATURES]
+    e fica invariante à distância da câmera (parafuso curto ou longo = parafuso).
+    Sem aparência, ignora cor/textura/frisos e usa só a silhueta."""
+    return [
+        i
+        for i, n in enumerate(FEATURE_NAMES)
+        if (use_size or n not in SIZE_FEATURES) and (use_appearance or n not in APPEARANCE_FEATURES)
+    ]
 
 
-def train(name: str, X: np.ndarray, y: np.ndarray, use_size: bool = False) -> dict:
-    idx = feature_indices(use_size)
+def train(name: str, X: np.ndarray, y: np.ndarray, use_size: bool = False, use_appearance: bool = True) -> dict:
+    idx = feature_indices(use_size, use_appearance)
     X = X[:, idx]
     classes, counts = np.unique(y, return_counts=True)
     if len(classes) < 2:
@@ -92,6 +97,7 @@ def train(name: str, X: np.ndarray, y: np.ndarray, use_size: bool = False) -> di
         "feature_names": [FEATURE_NAMES[i] for i in idx],
         "feature_idx": idx,
         "use_size": use_size,
+        "use_appearance": use_appearance,
         "metrics": metrics,
         "trained_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }

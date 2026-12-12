@@ -48,6 +48,12 @@ export function SettingsPanel({ config, update }: Props) {
         onChange={(v) => update({ use_size_features: v })}
       />
       <Toggle
+        label="Usar cor, textura e frisos"
+        hint="Além da silhueta, mede dentro da peça: saturação, brilho, bordas, LBP e periodicidade da rosca. Requer retreinar."
+        checked={config.use_appearance_features ?? true}
+        onChange={(v) => update({ use_appearance_features: v })}
+      />
+      <Toggle
         label="Vários objetos na ROI"
         hint="Desligado: só o maior contorno, como no enunciado."
         checked={config.multi_object}
