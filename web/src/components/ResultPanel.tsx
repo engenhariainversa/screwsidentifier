@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { STATUS_LABEL, type LiveObject } from "@/lib/api";
+import { NOT_PART, STATUS_LABEL, type LiveObject } from "@/lib/api";
 import type { StableResult } from "@/lib/useStableResult";
 
 const STATUS_STYLE: Record<string, { dot: string; text: string }> = {
@@ -51,7 +51,8 @@ export function ResultPanel({ result, classes, minConfidence, onTeach }: Props) 
   const stale = !result?.fresh;
   const hasPred = !!result?.label;
   const lowConf = hasPred && result!.confidence != null && result!.confidence < minConfidence;
-  const accepted = hasPred && !result!.novel && !lowConf;
+  const notPart = hasPred && result!.label === NOT_PART;
+  const accepted = hasPred && !result!.novel && !lowConf && !notPart;
   const guess = hasPred ? `${result!.label} (${((result!.confidence ?? 0) * 100).toFixed(0)}%)` : "";
   const reason = result?.novel
     ? `O modelo sugere ${guess}, mas a forma está longe dos exemplos do dataset (distância ${result!.noveltyScore?.toFixed(2) ?? "?"} · limite ${result!.noveltyLimit?.toFixed(2) ?? "?"}). Ensine a peça abaixo ou aumente a tolerância no Setup.`
@@ -91,6 +92,13 @@ export function ResultPanel({ result, classes, minConfidence, onTeach }: Props) 
                 <span className="text-lg tabular-nums text-zinc-400">{(result!.confidence * 100).toFixed(0)}%</span>
               )}
             </div>
+          ) : notPart ? (
+            <>
+              <span className="text-base font-medium text-zinc-300">Não é uma peça</span>
+              <span className="text-xs text-zinc-400">
+                Parecido com os exemplos da classe &quot;{NOT_PART}&quot; ({((result!.confidence ?? 0) * 100).toFixed(0)}%).
+              </span>
+            </>
           ) : hasPred ? (
             <>
               <span className="text-base font-medium text-amber-300">Objeto detectado, mas não identificado</span>
@@ -166,6 +174,7 @@ const OBJ_STYLE = (o: LiveObject) => {
   if (o.status === "small") return { dot: "bg-orange-400", text: "Pequena demais" };
   const p = o.prediction;
   if (!p) return { dot: "bg-cyan-400", text: "Encontrado" };
+  if (p.not_part) return { dot: "bg-zinc-400", text: "Não é peça" };
   if (p.accepted) return { dot: "bg-emerald-400", text: p.label, conf: p.confidence };
   return { dot: "bg-amber-400", text: "Não identificado" };
 };

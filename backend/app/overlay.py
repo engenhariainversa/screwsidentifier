@@ -13,6 +13,7 @@ AMBER = (0, 190, 255)
 RED = (60, 60, 230)
 ORANGE = (0, 140, 255)
 CYAN = (220, 200, 0)
+GRAY = (170, 165, 160)
 ROI_COLOR = (0, 220, 255)
 HOLE_COLOR = (255, 160, 0)
 
@@ -104,6 +105,8 @@ def describe_detection(status: str, prediction: dict | None, has_model: bool) ->
         return "", ROI_COLOR
     if prediction is None:
         return ("Encontrado" if not has_model else "Encontrado, mas não identificado"), CYAN
+    if prediction.get("not_part"):
+        return "Não é peça", GRAY
     if prediction.get("accepted"):
         conf = prediction.get("confidence")
         pct = f"  {conf * 100:.0f}%" if conf is not None else ""

@@ -32,7 +32,11 @@ export type Prediction = {
   novelty_score?: number;
   novelty_limit?: number;
   accepted?: boolean;
+  not_part?: boolean; // o modelo respondeu a classe reservada "outro"
 };
+
+/** Classe reservada para exemplos do que não é peça. */
+export const NOT_PART = "outro";
 
 export type LiveObject = {
   id: number;

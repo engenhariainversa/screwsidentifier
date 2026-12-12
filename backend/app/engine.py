@@ -82,12 +82,17 @@ def crop_object(roi: np.ndarray, bbox) -> np.ndarray:
 
 
 def count_labels(objects: list[dict]) -> dict[str, int]:
-    """Contagem por classe das peças válidas; as recusadas entram como "nao_identificado"."""
+    """Contagem por classe das peças válidas; as recusadas entram como "nao_identificado".
+
+    O que o modelo reconheceu como "não é peça" (classe outro) fica fora da contagem.
+    """
     counts: dict[str, int] = {}
     for o in objects:
         if o["status"] != "ok":
             continue
         p = o["prediction"]
+        if p and p.get("not_part"):
+            continue
         key = p["label"] if p and p.get("accepted") else "nao_identificado"
         counts[key] = counts.get(key, 0) + 1
     return counts
@@ -226,7 +231,9 @@ class Engine:
             }
 
         serialized = [serialize(o) for o in objects]
-        valid = [o for o in serialized if o["status"] == "ok"]
+        valid = [
+            o for o in serialized if o["status"] == "ok" and not (o["prediction"] or {}).get("not_part")
+        ] or [o for o in serialized if o["status"] == "ok"]
         primary = max(valid or serialized, key=lambda o: o["area"]) if serialized else None
         counts = count_labels(serialized)
 

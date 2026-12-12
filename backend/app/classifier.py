@@ -102,6 +102,10 @@ def train(name: str, X: np.ndarray, y: np.ndarray, use_size: bool = False) -> di
 
 NOVELTY_FACTOR = 1.25
 
+# Classe reservada para exemplos negativos (case de fone, caneta, dedo...): treina como as outras,
+# mas a resposta "outro" significa "não é peça" e não entra na contagem.
+NOT_PART = "outro"
+
 
 def fit_novelty(X_scaled: np.ndarray) -> dict:
     """Guarda as amostras de treino padronizadas e um limiar de distância.
@@ -143,7 +147,10 @@ def decide(prediction: dict | None, cfg: dict) -> dict | None:
     prediction["novel"] = bool(cfg.get("novelty_check", True)) and score is not None and score > tol
     conf = prediction.get("confidence")
     min_conf = float(cfg.get("min_confidence", 0.8))
-    prediction["accepted"] = not prediction["novel"] and (conf is None or conf >= min_conf)
+    prediction["not_part"] = prediction.get("label") == NOT_PART
+    prediction["accepted"] = (
+        not prediction["novel"] and not prediction["not_part"] and (conf is None or conf >= min_conf)
+    )
     return prediction
 
 

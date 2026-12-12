@@ -147,6 +147,7 @@ export const CLASS_LABEL: Record<string, string> = {
   porca: 'Porca',
   arruela: 'Arruela',
   nao_identificado: 'Não identificado',
+  outro: 'Outro (não é peça)',
 };
 
 export const labelOf = (key: string) => CLASS_LABEL[key] ?? key.charAt(0).toUpperCase() + key.slice(1);

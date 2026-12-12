@@ -325,3 +325,18 @@ def test_dataset_gallery_lists_segmentation_status_and_serves_processed_image(mo
     assert (vis[..., 1] > 150).any()  # contorno verde desenhado
     with pytest.raises(server.HTTPException):
         server.processed_image("arruela", "../../config.json")
+
+
+def test_outro_class_means_not_a_part_and_is_left_out_of_counts():
+    from app.classifier import NOT_PART, decide
+    from app.engine import count_labels
+    from app.overlay import describe_detection
+
+    cfg = {**DEFAULTS, "min_confidence": 0.5}
+    other = decide({"label": NOT_PART, "confidence": 0.95, "probabilities": {}}, cfg)
+    nut = decide({"label": "porca", "confidence": 0.95, "probabilities": {}}, cfg)
+    assert other["not_part"] and not other["accepted"]
+    assert nut["accepted"] and not nut["not_part"]
+    assert describe_detection("ok", other, True)[0] == "Não é peça"
+    objs = [{"status": "ok", "prediction": other}, {"status": "ok", "prediction": nut}]
+    assert count_labels(objs) == {"porca": 1}
