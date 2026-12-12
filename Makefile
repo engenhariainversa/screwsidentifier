@@ -7,11 +7,11 @@ setup:
 	cd mobile && yarn install
 
 backend:
-	cd backend && ../.venv/bin/uvicorn app.server:app --reload --host 127.0.0.1 --port 8787
+	cd backend && ../.venv/bin/uvicorn app.server:app --reload --timeout-graceful-shutdown 2 --host 127.0.0.1 --port 8787
 
 # backend aberto na rede local (para o app mobile)
 backend-lan:
-	cd backend && ../.venv/bin/uvicorn app.server:app --reload --host 0.0.0.0 --port 8787
+	cd backend && ../.venv/bin/uvicorn app.server:app --reload --timeout-graceful-shutdown 2 --host 0.0.0.0 --port 8787
 
 web:
 	cd web && pnpm dev
