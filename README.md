@@ -15,7 +15,8 @@ Além do pipeline pedido, o sistema traz algumas extensões, cada uma com uma ch
 
 - **Vários objetos na ROI:** cada contorno é avaliado e classificado separadamente. Desligada, a chave volta ao modo do enunciado, que usa só o maior contorno.
 - **Rejeição de formas desconhecidas:** se a peça estiver longe de todos os exemplos do dataset, ou se a confiança ficar abaixo do mínimo, ela aparece como *"Encontrado, mas não identificado"*.
-- **Classificação só pela forma:** por padrão, área, perímetro e diâmetro ficam de fora, então o resultado não depende da distância da câmera.
+- **Sem depender da distância:** por padrão, área, perímetro e diâmetro ficam de fora, então o resultado não muda com a altura da câmera.
+- **Cor, textura e frisos:** além da silhueta, o modelo mede o que há dentro da peça (material, reflexos, rosca). Veja [Features](#features).
 
 | Status | Cor no vídeo | Significado |
 | --- | --- | --- |
@@ -59,20 +60,45 @@ screwsindetifier/
 | Modo | Quando usar |
 | --- | --- |
 | **Diferença do fundo (cor)**, o padrão | Estima a cor do fundo pela borda da ROI e marca o que tem cor diferente. Funciona com peças mais claras, mais escuras ou de outra cor que o fundo, como uma porca prateada sobre papel amarelo, que em cinza tem o mesmo brilho do papel. |
+| **Fundo amarelo (papel)**, recomendado para o dataset atual | Converte para HSV (`cv2.cvtColor`) e marca como fundo o que está na faixa do papel (H 17–29, S ≥ 100, calibrada nas fotos do dataset). O brilho de cada pixel é comparado com o do papel ao redor, o que corrige luz desigual. Uma região mais escura que o papel e mais alaranjada vira peça (parafuso dourado); a sombra, que escurece sem mudar o matiz, continua sendo fundo. |
 | Otsu em cinza | Fundo de alto contraste em brilho (peça metálica sobre papel preto). |
 | Fixo / Adaptativo | Ajuste manual, para iluminação controlada. |
 
-### Features extraídas do contorno
+### Features
 
-| Feature | Descrição |
-| --- | --- |
-| `circularidade` | 4πA/P², vale 1 para um círculo |
-| `razao_aspecto` | lado menor / lado maior do retângulo mínimo rotacionado |
-| `extensao` | área / área do retângulo mínimo |
-| `solidez` | área / área do fecho convexo |
-| `num_furos`, `razao_area_furos` | contornos internos (porca e arruela têm furo, parafuso não) |
-| `hu1` … `hu7` | momentos de Hu (invariantes a translação, rotação e escala), em `-log10(\|h\| + 1e-12)` |
-| `area`, `perimetro`, `diametro_equivalente` | tamanho em px; só entram com a chave "Usar tamanho como feature" ligada |
+Cada peça vira um vetor de **24 números**. Por padrão o modelo usa **21**: os três de tamanho ficam de fora (veja abaixo). Antes do classificador, todas passam por um `StandardScaler`, para que nenhuma domine só por ter escala maior (a área está na casa dos milhares de pixels, a circularidade vai de 0 a 1).
+
+#### Forma: medidas na silhueta (máscara do contorno)
+
+São a base pedida na atividade. Olham só o contorno preto e branco, por isso não dependem de cor nem de iluminação, desde que a segmentação saia boa.
+
+| Feature | O que é | Por que usamos |
+| --- | --- | --- |
+| `circularidade` | 4π·área / perímetro². Vale 1 para um círculo e cai para formas alongadas ou recortadas | Separa o que é redondo (arruela) do que tem cantos (porca, ~0,8–0,9) e do que é comprido (parafuso, perto de 0,3) |
+| `razao_aspecto` | lado menor / lado maior do retângulo mínimo **rotacionado** | Mede o quanto a peça é alongada sem depender do ângulo: parafuso ≈ 0,2, porca e arruela ≈ 1 |
+| `extensao` | área / área desse retângulo | Quanto da caixa a peça preenche: um hexágono preenche mais que um círculo, e um parafuso com cabeça preenche menos que uma barra |
+| `solidez` | área / área do fecho convexo | Mede reentrâncias. A transição haste/cabeça do parafuso e cantos irregulares baixam a solidez; arruela e porca ficam perto de 1 |
+| `num_furos` | quantidade de contornos internos (furos) | A diferença mais direta: porca e arruela têm furo, parafuso não |
+| `razao_area_furos` | área dos furos / área da peça | Porca e arruela têm furo, mas o da arruela é proporcionalmente maior e a porca tem mais "parede". Usar a proporção, e não o tamanho, mantém a medida independente da distância |
+| `hu1` … `hu7` | momentos de Hu, em `-log10(\|h\| + 1e-12)` | Descritores clássicos de forma, invariantes a posição, rotação e escala: resumem a distribuição da área de um jeito que as medidas acima não capturam. O log comprime a faixa (os valores brutos vão de 10⁻¹ a 10⁻²⁰) e o piso evita que valores ~0 em formas simétricas virem ruído |
+| `area`, `perimetro`, `diametro_equivalente` | tamanho em pixels | **Fora do modelo por padrão** (chave "Usar tamanho como feature"): o tamanho em pixels muda com a distância da câmera, e um parafuso curto e um longo continuam sendo parafuso. Ligue só se a câmera ficar sempre na mesma altura e o tamanho fizer parte da classe (ex.: M6 × M8) |
+
+#### Aparência: medidas na imagem, dentro do contorno
+
+A silhueta sozinha confunde objetos com a mesma forma: o case de um fone parece uma porca, uma arruela pequena vista de longe parece uma porca. Estas features olham os pixels **dentro** da peça (sem os furos e sem 2 px de borda, onde a cor mistura com o fundo). Controladas pela chave "Usar cor, textura e frisos", ligada por padrão.
+
+| Feature | O que é | Por que usamos |
+| --- | --- | --- |
+| `cor_saturacao` | saturação média em HSV (0–1) | Aço e zinco são cinza (saturação baixa). Peças douradas e objetos coloridos têm saturação alta. Separa material, não forma |
+| `cor_brilho_relativo` | brilho médio da peça / brilho do fundo ao redor | Comparar com o fundo da própria foto (e não usar um valor absoluto) cancela a variação de luz. Metal fica em ~0,5–0,6 do papel; plástico branco fica perto de 1 |
+| `cor_contraste` | desvio-padrão do brilho / brilho médio | Metal reflete: tem pontos claros e escuros lado a lado. Plástico fosco é uniforme. Foi uma das features mais úteis para a classe `outro` |
+| `textura_bordas` | fração de pixels de borda (Canny) dentro da peça | Rosca, faces e cantos de porca geram muitas bordas internas; uma arruela lisa gera poucas |
+| `textura_gradiente` | gradiente médio (Sobel) / brilho médio | Mede o quanto a superfície "varia" de um pixel para o vizinho. É dividido pelo brilho para não depender da exposição |
+| `textura_lbp` | entropia (0–1) do histograma de LBP uniforme (8 vizinhos) | LBP descreve o padrão local de claro/escuro em volta de cada pixel. Superfície lisa repete poucos padrões (entropia baixa); superfície usinada ou rosqueada mistura muitos (entropia alta) |
+| `frisos_brilho` | força do maior pico periódico (FFT) do brilho ao longo do eixo maior da peça | A rosca forma faixas claras e escuras em intervalos regulares ao longo da haste. A FFT mede essa regularidade: um pino liso não tem pico |
+| `frisos_contorno` | o mesmo, na largura da peça ao longo do eixo | A rosca também deixa a borda serrilhada: a largura sobe e desce a cada filete |
+
+Na validação separada por sessão de captura (fotos da mesma rajada não caem no treino e no teste ao mesmo tempo), somar as features de aparência às de forma subiu o k-NN de 90,6% para 97,2%. A maior melhora foi em separar objetos que não são peça (classe `outro`). As que mais pesam no Random Forest são circularidade, solidez, contraste interno, gradiente, brilho relativo, `hu1`, razão de aspecto e saturação. **Os frisos ainda contribuem pouco** com a webcam a 1280×720, porque a haste do parafuso tem uns 15 px de largura e os filetes quase não aparecem. Eles devem ajudar com a câmera mais perto ou com as fotos do celular.
 
 ### Detecção de formas desconhecidas
 
@@ -127,6 +153,10 @@ yarn android
 
 A primeira compilação leva alguns minutos; as próximas, segundos. Depois de instalado, com o Metro rodando (`yarn start`), mudanças no código JS aparecem no celular na hora, sem recompilar.
 
+**Ensinar pelo celular:** toque no contorno (ou na etiqueta) de uma peça. A imagem congela, aparece o recorte da peça e você escolhe a categoria (ou digita uma nova) e toca em **Enviar**. O backend salva só o recorte da peça no dataset, igual ao "Capturar frame" da web. Depois, treine de novo na aba Treino para o modelo aprender.
+
+**O que não é peça (classe `outro`):** o modelo só olha a forma do contorno, então um objeto qualquer (case de fone, tampa, caneta) pode "parecer" porca ou parafuso. Fotografe esses objetos e salve na categoria **outro**: ela é treinada como as demais, mas quando o modelo responde `outro` a etiqueta mostra **"Não é peça"** (cinza) e o objeto não entra na contagem. Quanto mais variados os exemplos (formatos, tamanhos, pedaços de objetos maiores), melhor.
+
 **Como o app acha o backend**
 
 - `yarn android` e `yarn start` descobrem o IP local do computador (`scripts/lan-ip.js`) e gravam `http://<ip>:8787` no app. `yarn api-url` mostra esse endereço.
@@ -174,3 +204,4 @@ A primeira compilação leva alguns minutos; as próximas, segundos. Depois de i
 | POST | `/api/analyze` | roda o pipeline numa imagem enviada |
 | POST | `/api/detect` | app mobile: foto + `roi` (JSON normalizado) → peças com contorno, etiqueta e contagem |
 | POST | `/api/detect/raw` | igual, com o JPEG cru no corpo e `?roi=` na query (formato usado pelo app) |
+| POST | `/api/dataset/capture/raw` | app mobile: JPEG cru + `?label=&roi=&bbox=` → salva o recorte da peça tocada no dataset |
