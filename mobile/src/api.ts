@@ -94,8 +94,7 @@ export function fetchServerInfo(apiUrl: string): Promise<ServerInfo> {
  * Vai o JPEG cru no corpo e a ROI na query: o fetch do Expo (winter) não manda arquivo local
  * em multipart (`Unsupported FormDataPart implementation`).
  */
-export async function detect(apiUrl: string, photoUri: string, roi: Roi): Promise<DetectResult> {
-  const bytes = await new File(photoUri).bytes();
+export function detectBytes(apiUrl: string, bytes: Uint8Array<ArrayBuffer>, roi: Roi): Promise<DetectResult> {
   const query = `roi=${encodeURIComponent(JSON.stringify(roi))}`;
   return withTimeout(6000, (signal) =>
     fetch(`${apiUrl}/api/detect/raw?${query}`, {
@@ -104,6 +103,42 @@ export async function detect(apiUrl: string, photoUri: string, roi: Roi): Promis
       body: bytes,
       signal,
     }).then((r) => readJson<DetectResult>(r)),
+  );
+}
+
+export type DatasetInfo = { classes: string[]; counts: Record<string, number> };
+
+export function fetchDataset(apiUrl: string): Promise<DatasetInfo> {
+  return withTimeout(4000, (signal) => fetch(`${apiUrl}/api/dataset`, { signal }).then((r) => readJson<DatasetInfo>(r)));
+}
+
+export type CaptureResult = { saved: string; label: string; counts: Record<string, number> };
+
+/**
+ * Salva no dataset o recorte de uma peça: manda a mesma foto e a mesma ROI do frame em que
+ * ela foi tocada, e a bbox para o backend reencontrá-la.
+ */
+export async function captureSample(
+  apiUrl: string,
+  photoUri: string,
+  roi: Roi,
+  object: Pick<DetectedObject, 'id' | 'bbox'>,
+  label: string,
+): Promise<CaptureResult> {
+  const bytes = await new File(photoUri).bytes();
+  const query = [
+    `label=${encodeURIComponent(label)}`,
+    `roi=${encodeURIComponent(JSON.stringify(roi))}`,
+    `bbox=${encodeURIComponent(JSON.stringify(object.bbox))}`,
+    `object_id=${object.id}`,
+  ].join('&');
+  return withTimeout(10000, (signal) =>
+    fetch(`${apiUrl}/api/dataset/capture/raw?${query}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'image/jpeg' },
+      body: bytes,
+      signal,
+    }).then((r) => readJson<CaptureResult>(r)),
   );
 }
 

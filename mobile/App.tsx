@@ -1,10 +1,11 @@
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import { StatusBar } from 'expo-status-bar';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppState, Pressable, StyleSheet, Text, View } from 'react-native';
+import { AppState, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { labelOf } from './src/api';
+import { type DetectedObject, labelOf } from './src/api';
+import { type Capture, CaptureSheet } from './src/components/CaptureSheet';
 import { DetectionOverlay } from './src/components/DetectionOverlay';
 import { SettingsSheet } from './src/components/SettingsSheet';
 import { type Size, coverTransform, roiViewRect, viewRectToRoi } from './src/geometry';
@@ -21,18 +22,26 @@ export default function App() {
 }
 
 /**
- * Escolhe a menor resolução de foto com o maior lado ≥ 960 px: o backend trabalha com até
- * 1280 px (a mesma escala da webcam), e fotos menores sobem mais rápido pela rede.
+ * Escolhe a menor resolução de foto 4:3 com o maior lado ≥ 720 px. Tem que ser 4:3 como o
+ * preview: a sobreposição assume que a foto e o preview mostram o mesmo enquadramento.
+ * (No Pixel 9 a menor JPEG 4:3 é 1920×1440; a redução de peso vem da qualidade do JPEG.)
  */
+const MIN_PICTURE_SIDE = 720;
+
 function pickPictureSize(sizes: string[]): string | undefined {
+  // iOS: os tamanhos são presets fixos. 640×480 é rápido, mas as peças ficam pequenas demais
+  // para os parâmetros do Setup (em px da webcam 1280); 1280×720 reconhece.
+  if (Platform.OS === 'ios') return sizes.includes('1280x720') ? '1280x720' : undefined;
   const parsed = sizes
     .map((s) => {
       const m = /^(\d+)x(\d+)$/.exec(s);
-      return m ? { s, long: Math.max(+m[1], +m[2]) } : null;
+      if (!m) return null;
+      const [a, b] = [+m[1], +m[2]];
+      return { s, long: Math.max(a, b), ratio: Math.max(a, b) / Math.min(a, b) };
     })
-    .filter((v): v is { s: string; long: number } => v !== null && v.long >= 960)
+    .filter((v): v is { s: string; long: number; ratio: number } => v !== null && v.long >= MIN_PICTURE_SIDE)
     .sort((a, b) => a.long - b.long);
-  return parsed[0]?.s;
+  return (parsed.find((v) => Math.abs(v.ratio - 4 / 3) < 0.02) ?? parsed[0])?.s;
 }
 
 function Main() {
@@ -76,9 +85,12 @@ function Main() {
     return viewRectToRoi(coverTransform(view, imageSize ?? view), roiRect);
   }, [view, imageSize, roiRect]);
 
-  const { result, error, fps, latency } = useDetectionLoop({
+  const [capture, setCapture] = useState<Capture | null>(null);
+
+  const { result, error, fps, latency, timing, frameUri, frameOrientation, claimFrame, releaseFrame } = useDetectionLoop({
     camera,
-    enabled: ready && foreground && !settingsOpen && !!view,
+    // pausa com a ⚙︎ ou a tela de salvar abertas (o preview e os contornos ficam no frame tocado)
+    enabled: ready && foreground && !settingsOpen && !capture && !!view,
     apiUrl: url,
     getRoi,
   });
@@ -87,6 +99,27 @@ function Main() {
   if (rw && rh && (lastSize?.width !== rw || lastSize?.height !== rh)) {
     setLastSize({ width: rw, height: rh }); // ajuste de estado durante o render (padrão do React)
   }
+
+  // Com a tela de salvar aberta, congela o preview para a imagem bater com o contorno tocado.
+  const capturing = !!capture;
+  useEffect(() => {
+    const cam = camera.current;
+    if (!cam || !ready) return;
+    (capturing ? cam.pausePreview() : cam.resumePreview()).catch(() => {});
+  }, [capturing, ready]);
+
+  // Toque numa peça: fica com a foto desse frame e abre a tela para salvar no dataset.
+  const selectObject = (object: DetectedObject) => {
+    if (capture) return;
+    const claimed = !!result && !!frameUri && claimFrame(frameUri);
+    console.log('[capture] toque na peça', object.id, object.status, claimed ? 'foto ok' : 'sem foto');
+    if (!result || !frameUri || !claimed) return;
+    setCapture({ frameUri, orientation: frameOrientation, imageSize: result.image_size, roi: result.roi, object });
+  };
+  const closeCapture = () => {
+    if (capture) releaseFrame(capture.frameUri);
+    setCapture(null);
+  };
 
   if (!permission) return <View style={styles.fill} />;
   if (!permission.granted) {
@@ -117,7 +150,16 @@ function Main() {
         onMountError={(e) => console.warn('Câmera:', e.message)}
       />
 
-      {view && <DetectionOverlay view={view} cover={cover} roiRect={roiRect} result={result} />}
+      {view && (
+        <DetectionOverlay
+          view={view}
+          cover={cover}
+          roiRect={roiRect}
+          result={result}
+          onSelect={selectObject}
+          selectedId={capture?.object.id ?? null}
+        />
+      )}
 
       {/* barra superior: conexão, modelo e desempenho */}
       <View style={[styles.topBar, { paddingTop: insets.top + 8 }]}>
@@ -135,6 +177,12 @@ function Main() {
           <Text style={styles.gearText}>⚙︎</Text>
         </Pressable>
       </View>
+      {connected && (
+        <Text style={[styles.timing, { top: insets.top + 56 }]} numberOfLines={1}>
+          foto {Math.round(timing.capture)} · leitura {Math.round(timing.read)} · rede {Math.round(timing.network)} ·
+          servidor {Math.round(timing.server)} ms
+        </Text>
+      )}
 
       {/* painel inferior: contagem por classe */}
       <View style={[styles.bottom, { paddingBottom: insets.bottom + 14 }]}>
@@ -161,8 +209,12 @@ function Main() {
               : 'Aponte a câmera para as peças'}
           </Text>
         )}
+        {counts.length > 0 && (
+          <Text style={styles.tip}>Toque numa peça para salvar no dataset</Text>
+        )}
       </View>
 
+      {url && <CaptureSheet apiUrl={url} capture={capture} onClose={closeCapture} />}
       {url && <SettingsSheet visible={settingsOpen} url={url} onClose={() => setSettingsOpen(false)} onSave={setUrl} />}
     </View>
   );
@@ -188,6 +240,7 @@ const styles = StyleSheet.create({
   },
   dot: { width: 8, height: 8, borderRadius: 4 },
   pillText: { color: '#e4e4e7', fontSize: 13, flexShrink: 1 },
+  timing: { position: 'absolute', left: 26, right: 26, color: '#a1a1aa', fontSize: 11 },
   gear: { width: 38, height: 38, borderRadius: 19, backgroundColor: 'rgba(9,9,11,0.7)', alignItems: 'center', justifyContent: 'center' },
   gearText: { color: '#fafafa', fontSize: 18 },
   bottom: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 14, paddingTop: 14, gap: 10, backgroundColor: 'rgba(9,9,11,0.72)' },
@@ -196,6 +249,7 @@ const styles = StyleSheet.create({
   chipMuted: { backgroundColor: '#b45309' },
   chipCount: { color: '#fff', fontSize: 18, fontWeight: '800' },
   chipLabel: { color: '#fff', fontSize: 15, fontWeight: '600' },
+  tip: { color: '#a1a1aa', fontSize: 12, textAlign: 'center' },
   hint: { color: '#d4d4d8', fontSize: 15, textAlign: 'center', paddingVertical: 8 },
   error: { color: '#fca5a5', fontSize: 13 },
   warn: { color: '#fcd34d', fontSize: 13 },
