@@ -215,3 +215,30 @@ def test_shape_only_model_is_scale_invariant(tmp_path, monkeypatch):
     big = cv2.resize(screw(0.7), None, fx=1.6, fy=1.6)[100:540, 100:540]  # parafuso 60% maior
     assert model.predict(analyze_image(big, CFG)[0].features)["label"] == "parafuso"
     assert model.predict(analyze_image(washer(r=110), CFG)[0].features)["label"] == "arruela"
+
+
+def test_detect_route_returns_normalized_contours_for_the_app(monkeypatch):
+    import asyncio
+    import io
+    import json
+
+    from fastapi import UploadFile
+
+    from app import server
+
+    monkeypatch.setattr(server.config, "get", lambda: {**DEFAULTS, "min_area": 500})
+    jpg = cv2.imencode(".jpg", multi_scene())[1].tobytes()
+    upload = UploadFile(file=io.BytesIO(jpg), filename="frame.jpg")
+    roi = json.dumps({"x": 0, "y": 0, "w": 1, "h": 1})
+    res = asyncio.run(server.detect(file=upload, roi=roi))
+
+    assert res["image_size"] == [700, 400]
+    assert [o["status"] for o in res["objects"]] == ["ok", "cut", "ok"]
+    for o in res["objects"]:
+        assert all(0 <= px <= 1 and 0 <= py <= 1 for px, py in o["contour"])
+        assert o["color"].startswith("#") and o["text"]
+    washer = res["objects"][0]
+    assert len(washer["hole_contours"]) == 1
+    assert abs(washer["bbox"][0] - 80 / 700) < 0.01  # bbox na imagem inteira, normalizada
+    assert res["counts"] == {"nao_identificado": 2}  # sem modelo ativo nas peças válidas
+    assert server._parse_roi("lixo") == {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}

@@ -2,18 +2,20 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from contextlib import asynccontextmanager
 
 import cv2
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from . import classifier, dataset
 from .config import DATASET_DIR, ConfigStore
-from .engine import Engine, request_camera_permission
+from .engine import Engine, count_labels, detect_objects, request_camera_permission
+from .overlay import describe_detection
 from .vision import analyze_image
 
 config = ConfigStore()
@@ -228,6 +230,90 @@ async def analyze(file: UploadFile = File(...)):
     det, mask = analyze_image(img, config.get())
     pred = classifier.decide(active_model.predict(det.features) if det.features is not None else None, config.get())
     return {"status": det.status, "holes": len(det.holes), "area": det.area, "prediction": pred}
+
+
+# ---------------- app mobile ----------------
+def _parse_roi(raw: str | None) -> dict:
+    """ROI normalizada (0..1) enviada pelo app; inválida ou ausente = imagem inteira."""
+    try:
+        r = json.loads(raw) if raw else {}
+        x, y = min(max(float(r["x"]), 0.0), 0.97), min(max(float(r["y"]), 0.0), 0.97)
+        w, h = min(max(float(r["w"]), 0.03), 1.0 - x), min(max(float(r["h"]), 0.03), 1.0 - y)
+        return {"x": x, "y": y, "w": w, "h": h}
+    except (ValueError, KeyError, TypeError):
+        return {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
+
+
+def _polygon(contour, offset: tuple[int, int], size: tuple[int, int]) -> list[list[float]]:
+    """Contorno simplificado e normalizado (0..1) na imagem inteira, para o app desenhar."""
+    eps = 0.004 * cv2.arcLength(contour, True)
+    pts = cv2.approxPolyDP(contour, eps, True).reshape(-1, 2)
+    W, H = size
+    return [[round((px + offset[0]) / W, 4), round((py + offset[1]) / H, 4)] for px, py in pts.tolist()]
+
+
+def _hex(bgr: tuple[int, int, int]) -> str:
+    b, g, r = bgr
+    return f"#{r:02x}{g:02x}{b:02x}"
+
+
+@app.post("/api/detect")
+async def detect(file: UploadFile = File(...), roi: str | None = Form(None)):
+    """Detecta e classifica as peças de uma foto (app mobile), com o modelo ativo treinado na web.
+
+    A segmentação e os limites (confiança, rejeição) são os mesmos do Setup da web; só a ROI
+    vem do app. Os contornos voltam normalizados (0..1) na imagem já redimensionada.
+    """
+    return await _detect_bytes(await file.read(), roi)
+
+
+@app.post("/api/detect/raw")
+async def detect_raw(request: Request, roi: str | None = None):
+    """Mesma detecção, com o JPEG cru no corpo e a ROI (JSON) na query.
+
+    É o formato que o app usa: o fetch do Expo não envia arquivo local em multipart.
+    """
+    return await _detect_bytes(await request.body(), roi)
+
+
+async def _detect_bytes(data: bytes, roi: str | None):
+    started = time.perf_counter()
+    img = dataset.decode_image(data)
+    if img is None:
+        raise HTTPException(400, "Imagem inválida")
+    cfg = {**config.get(), "roi": _parse_roi(roi)}
+
+    (x, y, w, h), _, _, objects = await asyncio.to_thread(detect_objects, img, cfg, active_model)
+    size = (img.shape[1], img.shape[0])
+    has_model = active_model.name is not None
+    out = []
+    for obj in objects:
+        det, pred = obj["det"], obj["prediction"]
+        text, color = describe_detection(det.status, pred, has_model)
+        bx, by, bw, bh = det.bbox
+        out.append({
+            "id": obj["id"],
+            "status": det.status,
+            "text": text,
+            "color": _hex(color),
+            "label": pred["label"] if pred else None,
+            "confidence": pred.get("confidence") if pred else None,
+            "accepted": bool(pred and pred.get("accepted")),
+            "holes": len(det.holes),
+            "bbox": [round((bx + x) / size[0], 4), round((by + y) / size[1], 4), round(bw / size[0], 4), round(bh / size[1], 4)],
+            "contour": _polygon(det.contour, (x, y), size),
+            "hole_contours": [_polygon(hc, (x, y), size) for hc in det.holes],
+            "prediction": pred,
+        })
+    return {
+        "image_size": list(size),
+        "roi": cfg["roi"],
+        "objects": out,
+        "counts": count_labels(out),
+        "model": active_model.name,
+        "min_confidence": cfg.get("min_confidence"),
+        "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+    }
 
 
 # ---------------- modelos ----------------

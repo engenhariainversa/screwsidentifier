@@ -47,6 +47,42 @@ def probe_cameras(max_index: int = 6) -> tuple[list[dict], dict[int, bytes]]:
     return found, thumbs
 
 
+def detect_objects(frame: np.ndarray, cfg: dict, model: ActiveModel):
+    """Passos 2 a 4 num frame: recorta a ROI, segmenta, separa as peças e classifica cada uma.
+
+    Devolve ((x, y, w, h) da ROI em px, recorte da ROI, máscara, objetos), com objetos
+    numerados da esquerda para a direita: [{"det": Detection, "id": n, "prediction": {...} | None}].
+    Usada pelo loop da webcam e pela rota /api/detect (app mobile).
+    """
+    x, y, w, h = roi_rect(frame.shape, cfg["roi"])
+    roi = frame[y : y + h, x : x + w]
+    mask = segment(roi, cfg)
+    if cfg.get("multi_object", True):
+        dets = find_parts(mask, cfg)
+    else:
+        single = find_part(mask, cfg)
+        dets = [] if single.status == "empty" else [single]
+    dets.sort(key=lambda d: (d.bbox[0], d.bbox[1]))  # numeração estável: esquerda → direita
+
+    objects = []
+    for i, det in enumerate(dets):
+        pred = decide(model.predict(det.features), cfg) if det.features is not None else None
+        objects.append({"det": det, "id": i + 1, "prediction": pred})
+    return (x, y, w, h), roi, mask, objects
+
+
+def count_labels(objects: list[dict]) -> dict[str, int]:
+    """Contagem por classe das peças válidas; as recusadas entram como "nao_identificado"."""
+    counts: dict[str, int] = {}
+    for o in objects:
+        if o["status"] != "ok":
+            continue
+        p = o["prediction"]
+        key = p["label"] if p and p.get("accepted") else "nao_identificado"
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
 class Engine:
     def __init__(self, config: ConfigStore, model: ActiveModel):
         self.config = config
@@ -142,21 +178,8 @@ class Engine:
             self.result = {"status": "camera_error", "error": msg}
 
     def _process(self, frame: np.ndarray, cfg: dict):
-        x, y, w, h = roi_rect(frame.shape, cfg["roi"])
-        roi = frame[y : y + h, x : x + w]
-        mask = segment(roi, cfg)
-        if cfg.get("multi_object", True):
-            dets = find_parts(mask, cfg)
-        else:
-            single = find_part(mask, cfg)
-            dets = [] if single.status == "empty" else [single]
-        dets.sort(key=lambda d: (d.bbox[0], d.bbox[1]))  # numeração estável: esquerda → direita
-
+        (x, y, w, h), roi, mask, objects = detect_objects(frame, cfg, self.model)
         has_model = self.model.name is not None
-        objects = []
-        for i, det in enumerate(dets):
-            pred = decide(self.model.predict(det.features), cfg) if det.features is not None else None
-            objects.append({"det": det, "id": i + 1, "prediction": pred})
 
         annotated = frame.copy()  # o retângulo da ROI é desenhado (e editado) pelo front
         mask_vis = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
@@ -195,11 +218,7 @@ class Engine:
         serialized = [serialize(o) for o in objects]
         valid = [o for o in serialized if o["status"] == "ok"]
         primary = max(valid or serialized, key=lambda o: o["area"]) if serialized else None
-        counts: dict[str, int] = {}
-        for o in valid:
-            p = o["prediction"]
-            key = p["label"] if p and p.get("accepted") else "nao_identificado"
-            counts[key] = counts.get(key, 0) + 1
+        counts = count_labels(serialized)
 
         result = {
             # campos do objeto principal (maior peça válida), compatíveis com o modo de um objeto
