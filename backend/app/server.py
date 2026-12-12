@@ -14,7 +14,7 @@ from pydantic import BaseModel
 
 from . import classifier, dataset
 from .config import DATASET_DIR, ConfigStore
-from .engine import Engine, count_labels, detect_objects, request_camera_permission
+from .engine import Engine, count_labels, crop_object, detect_objects, request_camera_permission
 from .overlay import describe_detection
 from .vision import analyze_image
 
@@ -314,6 +314,70 @@ async def _detect_bytes(data: bytes, roi: str | None):
         "min_confidence": cfg.get("min_confidence"),
         "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
     }
+
+
+def _parse_bbox(raw: str | None) -> list[float] | None:
+    try:
+        box = [float(v) for v in json.loads(raw or "")]
+        return box if len(box) == 4 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _iou(a, b) -> float:
+    ax1, ay1, bx1, by1 = a[0] + a[2], a[1] + a[3], b[0] + b[2], b[1] + b[3]
+    iw = max(0.0, min(ax1, bx1) - max(a[0], b[0]))
+    ih = max(0.0, min(ay1, by1) - max(a[1], b[1]))
+    inter = iw * ih
+    union = a[2] * a[3] + b[2] * b[3] - inter
+    return inter / union if union > 0 else 0.0
+
+
+@app.post("/api/dataset/capture/raw")
+async def capture_from_photo(
+    request: Request,
+    label: str,
+    roi: str | None = None,
+    bbox: str | None = None,
+    object_id: int | None = None,
+):
+    """Salva no dataset o recorte de uma peça de uma foto do app (JPEG cru no corpo).
+
+    O app manda a mesma foto e a mesma ROI do frame em que a peça foi tocada; a peça é
+    reencontrada pela bbox normalizada (maior sobreposição) ou, sem ela, pelo id.
+    """
+    try:
+        slug = dataset.slugify(label)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    img = dataset.decode_image(await request.body())
+    if img is None:
+        raise HTTPException(400, "Imagem inválida")
+    cfg = {**config.get(), "roi": _parse_roi(roi)}
+    (x, y, _, _), roi_img, _, objects = await asyncio.to_thread(detect_objects, img, cfg, active_model)
+    W, H = img.shape[1], img.shape[0]
+
+    target = _parse_bbox(bbox)
+    obj = None
+    if target:
+        def norm(o):
+            bx, by, bw, bh = o["det"].bbox
+            return [(bx + x) / W, (by + y) / H, bw / W, bh / H]
+        scored = [(o, _iou(norm(o), target)) for o in objects]
+        best = max(scored, key=lambda t: t[1], default=(None, 0.0))
+        obj = best[0] if best[1] >= 0.3 else None
+    elif object_id is not None:
+        obj = next((o for o in objects if o["id"] == object_id), None)
+    if obj is None:
+        raise HTTPException(409, "Peça não encontrada na foto")
+    if obj["det"].status != "ok":
+        raise HTTPException(409, f"Peça não está válida na ROI ({obj['det'].status})")
+
+    path = dataset.save_image(slug, crop_object(roi_img, obj["det"].bbox), prefix="app")
+    classes = config.get().get("classes", [])
+    if slug not in classes:
+        config.update({"classes": [*classes, slug]})
+    return {"saved": path.name, "label": slug, "counts": dataset.summary()}
 
 
 # ---------------- modelos ----------------

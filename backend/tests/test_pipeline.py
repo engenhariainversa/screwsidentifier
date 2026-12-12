@@ -242,3 +242,36 @@ def test_detect_route_returns_normalized_contours_for_the_app(monkeypatch):
     assert abs(washer["bbox"][0] - 80 / 700) < 0.01  # bbox na imagem inteira, normalizada
     assert res["counts"] == {"nao_identificado": 2}  # sem modelo ativo nas peças válidas
     assert server._parse_roi("lixo") == {"x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0}
+
+
+def test_capture_route_saves_the_tapped_part_from_the_app_photo(monkeypatch, tmp_path):
+    import asyncio
+    import json
+
+    from app import dataset, server
+
+    monkeypatch.setattr(dataset, "DATASET_DIR", tmp_path)
+    monkeypatch.setattr(server.config, "get", lambda: {**DEFAULTS, "min_area": 500, "classes": ["arruela"]})
+    monkeypatch.setattr(server.config, "update", lambda patch: None)
+    jpg = cv2.imencode(".jpg", multi_scene())[1].tobytes()
+
+    class FakeRequest:
+        async def body(self):
+            return jpg
+
+    roi = json.dumps({"x": 0, "y": 0, "w": 1, "h": 1})
+    detected = asyncio.run(server._detect_bytes(jpg, roi))["objects"]
+    washer, cut = detected[0], detected[1]
+
+    res = asyncio.run(server.capture_from_photo(FakeRequest(), label="Arruela", roi=roi, bbox=json.dumps(washer["bbox"])))
+    saved = cv2.imread(str(tmp_path / "arruela" / res["saved"]))
+    assert res["label"] == "arruela" and res["counts"] == {"arruela": 1}
+    # o recorte é só a peça tocada (com folga), e o pipeline acha uma arruela válida nele
+    assert saved.shape[1] < 700 and saved.shape[0] < 400
+    assert analyze_image(saved, {**DEFAULTS, "min_area": 500})[0].status == "ok"
+
+    with pytest.raises(server.HTTPException) as err:
+        asyncio.run(server.capture_from_photo(FakeRequest(), label="Arruela", roi=roi, bbox=json.dumps(cut["bbox"])))
+    assert err.value.status_code == 409  # peça cortada pela borda não entra no dataset
+    with pytest.raises(server.HTTPException):
+        asyncio.run(server.capture_from_photo(FakeRequest(), label="Arruela", roi=roi, bbox=json.dumps([0.9, 0.9, 0.05, 0.05])))

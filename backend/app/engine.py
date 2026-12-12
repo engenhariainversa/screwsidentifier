@@ -71,6 +71,16 @@ def detect_objects(frame: np.ndarray, cfg: dict, model: ActiveModel):
     return (x, y, w, h), roi, mask, objects
 
 
+def crop_object(roi: np.ndarray, bbox) -> np.ndarray:
+    """Recorte de uma peça com folga (15% do maior lado, no mínimo 12 px), como no dataset."""
+    H, W = roi.shape[:2]
+    bx, by, bw, bh = bbox
+    pad = max(12, int(0.15 * max(bw, bh)))
+    x0, y0 = max(bx - pad, 0), max(by - pad, 0)
+    x1, y1 = min(bx + bw + pad, W), min(by + bh + pad, H)
+    return roi[y0:y1, x0:x1].copy()
+
+
 def count_labels(objects: list[dict]) -> dict[str, int]:
     """Contagem por classe das peças válidas; as recusadas entram como "nao_identificado"."""
     counts: dict[str, int] = {}
@@ -277,9 +287,4 @@ class Engine:
                 return None, "empty"
             if obj["status"] != "ok":
                 return None, obj["status"]
-            H, W = self.last_roi.shape[:2]
-            bx, by, bw, bh = obj["bbox"]
-            pad = max(12, int(0.15 * max(bw, bh)))
-            x0, y0 = max(bx - pad, 0), max(by - pad, 0)
-            x1, y1 = min(bx + bw + pad, W), min(by + bh + pad, H)
-            return self.last_roi[y0:y1, x0:x1].copy(), "ok"
+            return crop_object(self.last_roi, obj["bbox"]), "ok"
