@@ -44,6 +44,9 @@ screwsindetifier/
 │       ├── app/page.tsx     # abas Ao vivo (Câmera | Resultado | Setup), Dataset e Treino
 │       ├── components/      # LiveView (ROI editável), CameraPicker, ResultPanel, SettingsPanel, DatasetPanel, TrainPanel
 │       └── lib/             # cliente da API e estabilização temporal do resultado
+├── mobile/                  # app React Native (Expo): câmera do celular → backend na rede local
+│   ├── App.tsx              # abre direto na câmera, ROI, contornos e contagem
+│   └── src/                 # cliente da API, laço de detecção, geometria e componentes
 ├── dataset/                 # imagens locais: dataset/<classe>/*.png
 ├── models/                  # modelos treinados (.joblib, fora do git)
 ├── docs/                    # imagens do README
@@ -96,6 +99,50 @@ make test      # testes do pipeline
 
 > **macOS:** na primeira execução, o sistema pede permissão de câmera para o Terminal (ou iTerm/VS Code). Se negar sem querer, libere em *Ajustes do Sistema → Privacidade e Segurança → Câmera* e rode de novo.
 
+### App mobile (Android)
+
+<img src="docs/mobile.jpg" alt="App no celular: câmera sobre papel amarelo com parafuso, porca e duas arruelas contornados e identificados, contagem embaixo" width="320" align="right">
+
+O app em `mobile/` abre direto na câmera do celular e reconhece as peças com o **modelo ativo treinado na web**. Ele tira fotos em sequência (≈ 3 a 4 por segundo) e manda cada uma para `POST /api/detect/raw`. O backend roda o mesmo pipeline do vídeo da web: ROI, segmentação, filtros, features e classificador, com as mesmas regras de confiança mínima e rejeição. O app desenha o contorno de cada peça, a etiqueta com a classe e a confiança e a contagem por classe.
+
+**Pré-requisitos**
+
+- **Android SDK** com `ANDROID_HOME` configurado (o Android Studio instala), **Java 17+** e **yarn**.
+- Celular Android com **depuração USB** ativada (*Opções do desenvolvedor → Depuração USB*), ligado no computador pelo cabo. Confira com `adb devices`.
+- Celular e computador **na mesma rede Wi-Fi**: o app fala com o backend pela rede local.
+- Um **modelo treinado e ativo** na web (aba de treino), porque o app usa o modelo ativo.
+
+**Passo a passo**
+
+```bash
+# 1. backend aberto na rede local (0.0.0.0:8787) + web
+make lan
+
+# 2. em outro terminal, só na primeira vez
+cd mobile && yarn install
+
+# 3. compila o build de debug, instala no celular e sobe o Metro (porta 8081)
+yarn android
+```
+
+A primeira compilação leva alguns minutos; as próximas, segundos. Depois de instalado, com o Metro rodando (`yarn start`), mudanças no código JS aparecem no celular na hora, sem recompilar.
+
+**Como o app acha o backend**
+
+- `yarn android` e `yarn start` descobrem o IP local do computador (`scripts/lan-ip.js`) e gravam `http://<ip>:8787` no app. `yarn api-url` mostra esse endereço.
+- Para forçar outro endereço: `EXPO_PUBLIC_API_URL=http://192.168.0.10:8787 yarn android`.
+- Também dá para trocar na ⚙︎ do app; o valor salvo ali tem prioridade.
+- O badge do topo mostra o modelo, o fps e a latência. "Sem conexão" quer dizer que o celular não alcançou o backend: confira se os dois estão na mesma rede, se o backend subiu com `make lan` (e não `make backend`, que só escuta em `127.0.0.1`) e se o firewall do computador libera a porta 8787.
+
+**Outras opções**
+
+- `METRO_PORT=8091 yarn android` usa outra porta para o Metro.
+- `yarn go` roda no **Expo Go**, sem build nativo.
+
+**Dicas para uma boa detecção:** use um fundo liso e de cor contrastante (o papel amarelo da foto funciona bem), boa iluminação e as peças inteiras dentro do quadro amarelo. Peça encostada na borda do quadro aparece em vermelho como "cortada pela borda".
+
+<br clear="right">
+
 ## Como usar
 
 1. **Câmera:** clique no seletor do topo para ver a miniatura de cada câmera e escolher a USB.
@@ -125,3 +172,5 @@ make test      # testes do pipeline
 | POST | `/api/train` | treina `{model, activate}` |
 | GET | `/api/models` / POST `/api/models/select` | lista e ativa modelos |
 | POST | `/api/analyze` | roda o pipeline numa imagem enviada |
+| POST | `/api/detect` | app mobile: foto + `roi` (JSON normalizado) → peças com contorno, etiqueta e contagem |
+| POST | `/api/detect/raw` | igual, com o JPEG cru no corpo e `?roi=` na query (formato usado pelo app) |
