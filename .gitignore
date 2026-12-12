@@ -15,5 +15,9 @@ web/next-env.d.ts
 backend/config.json
 models/*.joblib
 
+# Dataset: a coleta das imagens faz parte da atividade, cada um monta o seu
+dataset/*
+!dataset/.gitkeep
+
 .DS_Store
 .env*
