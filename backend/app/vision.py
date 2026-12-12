@@ -73,6 +73,66 @@ def background_difference(img_bgr: np.ndarray) -> np.ndarray:
     return (dist > thr).astype(np.uint8) * 255
 
 
+# Papel amarelo em HSV (OpenCV: H 0–179). A faixa de V começa baixa para a sombra da peça
+# sobre o papel continuar sendo fundo; metal (cinza, pouca saturação) e peças escuras saem dela.
+# Faixa calibrada no dataset (borda das fotos, percentis 2–98): papel em H 18–25 e S ≥ 107
+# (fotos do celular), com 1 de folga no matiz e ~7 na saturação.
+YELLOW_HUE = (17, 29)
+YELLOW_MIN_SAT = 100
+YELLOW_MIN_VAL = 60
+# Peça dourada/latão tem quase a cor do papel; o que a separa é ser mais escura que o papel em
+# volta (V ~0,6–0,75 do papel) e um matiz um pouco mais alaranjado. A luz não é uniforme, então
+# o brilho é comparado com o papel da vizinhança, não com um valor fixo.
+YELLOW_GOLD_REL_VAL = 0.8   # dourado: mais escuro que isso (fração do brilho do papel vizinho)...
+YELLOW_GOLD_HUE_SHIFT = 1.5  # ...e, em algum ponto da região, matiz ao menos isso abaixo do papel
+YELLOW_HUE_TOL = 5          # matiz mais longe que isso do papel nunca é papel
+
+
+def paper_brightness(v: np.ndarray, paper: np.ndarray) -> np.ndarray:
+    """Brilho (V) do papel em cada ponto, estimado só pelos pixels de papel.
+
+    Dilatação (máximo local) atravessa peças mais escuras que o papel e ignora sombras; o
+    desfoque em seguida deixa a estimativa suave, acompanhando degradês de iluminação.
+    """
+    k = max(15, (min(v.shape[:2]) // 4) | 1)
+    vp = np.where(paper, v, 0).astype(np.float32)
+    bg = cv2.dilate(vp, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    return cv2.GaussianBlur(bg, (0, 0), k / 2)
+
+
+def yellow_background(img_bgr: np.ndarray) -> np.ndarray:
+    """Máscara para fundo amarelo conhecido: peça = tudo que não é papel amarelo.
+
+    Mais estável que estimar o fundo pela borda: não depende do que encosta na borda do
+    recorte, e o furo da porca/arruela (papel aparecendo) volta a ser fundo. Além da faixa de
+    cor, compara o brilho com o papel vizinho e o matiz com o do papel desta imagem, para
+    separar peças douradas.
+    """
+    hsv = cv2.cvtColor(img_bgr, cv2.COLOR_BGR2HSV)
+    h, s, v = cv2.split(hsv)
+    yellow = (h >= YELLOW_HUE[0]) & (h <= YELLOW_HUE[1]) & (s >= YELLOW_MIN_SAT) & (v >= YELLOW_MIN_VAL)
+    if not yellow.any():
+        return np.full(h.shape, 255, np.uint8)
+    rel = v.astype(np.float32) / np.maximum(paper_brightness(v, yellow), 1.0)
+    bright = yellow & (rel >= 0.9)
+    href = float(np.median(h[bright])) if bright.any() else float(np.median(h[yellow]))
+    # Sombra escurece o papel mas mantém o matiz; dourado escurece E puxa para o laranja.
+    # Histerese: cada região escura conta inteira como peça se tiver algum trecho alaranjado
+    # O matiz é ruidoso pixel a pixel no metal: usa a média da vizinhança, só entre pixels
+    # amarelos (metal cinza tem matiz sem sentido e puxaria a média para baixo).
+    wy = yellow.astype(np.float32)
+    hy = cv2.blur(h.astype(np.float32) * wy, (9, 9)) / np.maximum(cv2.blur(wy, (9, 9)), 1e-3)
+    dh = np.where(yellow, hy, h.astype(np.float32)) - href
+    dark = (yellow & (rel < YELLOW_GOLD_REL_VAL)).astype(np.uint8)
+    n, labels = cv2.connectedComponents(dark)
+    gold = np.zeros_like(yellow)
+    if n > 1:
+        seeds = np.unique(labels[(dark > 0) & (dh <= -YELLOW_GOLD_HUE_SHIFT)])
+        gold = np.isin(labels, seeds[seeds > 0])
+    paper = yellow & ~gold & (np.abs(dh) <= YELLOW_HUE_TOL)
+    return (~paper).astype(np.uint8) * 255
+
+
 def segment(img_bgr: np.ndarray, cfg: dict) -> np.ndarray:
     """Retorna máscara binária (peça = 255, fundo = 0)."""
     k = int(cfg.get("blur", 5))
@@ -85,6 +145,8 @@ def segment(img_bgr: np.ndarray, cfg: dict) -> np.ndarray:
     if mode == "background":
         mask = background_difference(img_bgr)
         return _morph(mask, cfg)
+    if mode == "yellow":
+        return _morph(yellow_background(img_bgr), cfg)
     if mode == "fixed":
         _, mask = cv2.threshold(gray, int(cfg.get("threshold_value", 127)), 255, cv2.THRESH_BINARY)
     elif mode == "adaptive":

@@ -9,7 +9,7 @@ export type Config = {
   height: number;
   roi: Roi;
   blur: number;
-  threshold_mode: "background" | "otsu" | "fixed" | "adaptive";
+  threshold_mode: "background" | "yellow" | "otsu" | "fixed" | "adaptive";
   threshold_value: number;
   invert: "auto" | "on" | "off";
   morph_kernel: number;

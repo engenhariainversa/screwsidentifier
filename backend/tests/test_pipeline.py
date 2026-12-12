@@ -275,3 +275,32 @@ def test_capture_route_saves_the_tapped_part_from_the_app_photo(monkeypatch, tmp
     assert err.value.status_code == 409  # peça cortada pela borda não entra no dataset
     with pytest.raises(server.HTTPException):
         asyncio.run(server.capture_from_photo(FakeRequest(), label="Arruela", roi=roi, bbox=json.dumps([0.9, 0.9, 0.05, 0.05])))
+
+
+def test_yellow_background_mode_keeps_washer_hole_and_ignores_paper_shadow():
+    # arruela cinza sobre papel amarelo, com sombra (amarelo escuro) ao lado
+    img = np.full((300, 300, 3), (30, 200, 230), np.uint8)  # BGR amarelo
+    cv2.ellipse(img, (170, 160), (80, 60), 0, 0, 360, (20, 110, 125), -1)  # sombra no papel
+    cv2.circle(img, (150, 150), 70, (150, 150, 150), -1)
+    cv2.circle(img, (150, 150), 25, (30, 200, 230), -1)  # furo: papel aparecendo
+    cfg = {**DEFAULTS, "threshold_mode": "yellow", "min_area": 500}
+    det, _ = analyze_image(img, cfg)
+    assert det.status == "ok"
+    assert len(det.holes) == 1
+    x, y, w, h = det.bbox
+    assert abs(w - 140) <= 6 and abs(h - 140) <= 6  # só a arruela, sem a sombra
+
+
+def test_yellow_background_mode_finds_gold_screw_under_uneven_light():
+    # parafuso dourado: quase a cor do papel, só mais escuro e alaranjado; luz em degradê
+    hsv = np.zeros((300, 300, 3), np.uint8)
+    hsv[..., 0], hsv[..., 1] = 25, 220
+    hsv[..., 2] = np.linspace(150, 235, 300, dtype=np.uint8)[None, :]  # papel mais escuro à esquerda
+    cv2.line(hsv, (60, 60), (220, 240), (20, 200, 120), 16)  # haste dourada
+    cv2.circle(hsv, (225, 245), 14, (19, 190, 135), -1)  # cabeça
+    img = cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)
+    cfg = {**DEFAULTS, "threshold_mode": "yellow", "min_area": 500}
+    det, _ = analyze_image(img, cfg)
+    assert det.status == "ok"
+    x, y, w, h = det.bbox
+    assert abs(x - 52) <= 8 and abs(y - 52) <= 8 and abs(w - 187) <= 10 and abs(h - 207) <= 10

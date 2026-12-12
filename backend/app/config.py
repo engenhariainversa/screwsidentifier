@@ -20,7 +20,7 @@ DEFAULTS: dict = {
     # ROI normalizada (0..1) em relação ao frame
     "roi": {"x": 0.25, "y": 0.15, "w": 0.5, "h": 0.7},
     "blur": 5,
-    "threshold_mode": "background",  # background | otsu | fixed | adaptive
+    "threshold_mode": "background",  # background | yellow | otsu | fixed | adaptive
     "threshold_value": 127,
     "invert": "auto",  # auto | on | off
     "morph_kernel": 5,

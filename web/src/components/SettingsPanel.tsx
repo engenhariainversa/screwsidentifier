@@ -13,7 +13,8 @@ export function SettingsPanel({ config, update }: Props) {
           onChange={(e) => update({ threshold_mode: e.target.value as Config["threshold_mode"] })}
           className="w-full rounded-md bg-zinc-800 px-2 py-1.5"
         >
-          <option value="background">Diferença do fundo (cor) — recomendado</option>
+          <option value="yellow">Fundo amarelo (papel) — recomendado</option>
+          <option value="background">Diferença do fundo (cor, qualquer fundo)</option>
           <option value="otsu">Otsu em cinza (automático)</option>
           <option value="fixed">Fixo</option>
           <option value="adaptive">Adaptativo</option>
@@ -22,7 +23,7 @@ export function SettingsPanel({ config, update }: Props) {
       {config.threshold_mode === "fixed" && (
         <Slider label="Valor do limiar" min={0} max={255} value={config.threshold_value} onChange={(v) => update({ threshold_value: v })} />
       )}
-      {config.threshold_mode !== "background" && (
+      {!["background", "yellow"].includes(config.threshold_mode) && (
         <Field label="Inverter máscara">
           <select
             value={config.invert}
