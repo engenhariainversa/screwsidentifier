@@ -5,6 +5,9 @@ import { API_URL, api, json, type DatasetSummary } from "@/lib/api";
 
 type UploadResult = { file: string; saved: boolean; status: string; stored_as?: string };
 
+/** Amostra do dataset, com o resultado da segmentação atual (o mesmo que o treino vê). */
+type GalleryItem = { file: string; url: string; processed_url: string; status: string; holes: number | null };
+
 const STATUS_HINT: Record<string, string> = {
   ok: "ok",
   small: "peça pequena demais",
@@ -20,7 +23,7 @@ export function DatasetPanel({ liveStatus }: { liveStatus?: string }) {
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<UploadResult[]>([]);
   const [msg, setMsg] = useState<string | null>(null);
-  const [gallery, setGallery] = useState<{ file: string; url: string }[]>([]);
+  const [gallery, setGallery] = useState<GalleryItem[]>([]);
   const [dragOver, setDragOver] = useState(false);
 
   const refresh = useCallback(async () => {
@@ -40,7 +43,7 @@ export function DatasetPanel({ liveStatus }: { liveStatus?: string }) {
   }, []);
 
   useEffect(() => {
-    api<{ file: string; url: string }[]>(`/api/dataset/${encodeURIComponent(label)}/images`)
+    api<GalleryItem[]>(`/api/dataset/${encodeURIComponent(label)}/images`)
       .then(setGallery)
       .catch(() => setGallery([]));
   }, [label]);
@@ -258,11 +261,42 @@ export function DatasetPanel({ liveStatus }: { liveStatus?: string }) {
             ))}
           </div>
         </div>
-        <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 xl:grid-cols-6">
+        <p className="mb-3 text-xs text-zinc-500">
+          Original e como a segmentação atual a vê (o que o treino usa): peça em branco, contorno em verde, furos em
+          ciano. Mude a segmentação no Setup e recarregue a aba para comparar.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-3">
           {gallery.map((g) => (
-            <div key={g.file} className="group relative aspect-square overflow-hidden rounded-md bg-zinc-900">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={API_URL + g.url} alt={g.file} loading="lazy" className="h-full w-full object-cover" />
+            <div key={g.file} className="group relative overflow-hidden rounded-md bg-zinc-900">
+              <div className="grid grid-cols-2 gap-px bg-zinc-800">
+                <figure className="bg-zinc-900">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={API_URL + g.url} alt={g.file} loading="lazy" className="aspect-square w-full object-contain" />
+                  <figcaption className="px-2 py-1 text-[11px] text-zinc-500">original</figcaption>
+                </figure>
+                <figure className="bg-zinc-900">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img
+                    src={API_URL + g.processed_url}
+                    alt={`${g.file} processada`}
+                    loading="lazy"
+                    className="aspect-square w-full object-contain"
+                  />
+                  <figcaption className="px-2 py-1 text-[11px] text-zinc-500">processada</figcaption>
+                </figure>
+              </div>
+              <div className="flex items-center justify-between gap-2 px-2 py-1.5 text-xs">
+                <span className="truncate text-zinc-500" title={g.file}>
+                  {g.file}
+                </span>
+                <span
+                  className={`shrink-0 rounded px-1.5 py-0.5 ${
+                    g.status === "ok" ? "bg-emerald-900/60 text-emerald-300" : "bg-red-900/60 text-red-300"
+                  }`}
+                >
+                  {g.status === "ok" ? `ok · ${g.holes} ${g.holes === 1 ? "furo" : "furos"}` : STATUS_HINT[g.status] ?? g.status}
+                </span>
+              </div>
               <button
                 onClick={() => removeImage(g.file)}
                 className="absolute right-1 top-1 hidden rounded bg-black/70 px-2 py-0.5 text-xs text-red-300 group-hover:block"

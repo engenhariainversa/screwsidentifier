@@ -162,7 +162,35 @@ def remove_class(label: str):
 
 @app.get("/api/dataset/{label}/images")
 def list_class_images(label: str):
-    return [{"file": p.name, "url": f"/dataset/{lbl}/{p.name}"} for lbl, p in dataset.list_images(label)]
+    """Imagens da classe, com o resultado da segmentação atual (o mesmo que o treino vê)."""
+    cfg = config.get()
+    version = dataset.segmentation_version(cfg)
+    out = []
+    for lbl, p in dataset.list_images(label):
+        img = cv2.imread(str(p))
+        det = analyze_image(img, cfg)[0] if img is not None else None
+        out.append({
+            "file": p.name,
+            "url": f"/dataset/{lbl}/{p.name}",
+            "processed_url": f"/api/dataset/{lbl}/images/{p.name}/processed.png?v={version}",
+            "status": det.status if det else "ilegível",
+            "holes": len(det.holes) if det and det.status == "ok" else None,
+        })
+    return out
+
+
+@app.get("/api/dataset/{label}/images/{filename}/processed.png")
+def processed_image(label: str, filename: str):
+    """A amostra como a segmentação a vê: máscara com o contorno e os furos desenhados."""
+    path = (DATASET_DIR / dataset.slugify(label) / filename).resolve()
+    if DATASET_DIR.resolve() not in path.parents or not path.exists():
+        raise HTTPException(404)
+    img = cv2.imread(str(path))
+    if img is None:
+        raise HTTPException(415, "Imagem ilegível")
+    vis, _ = dataset.render_processed(img, config.get())
+    ok, png = cv2.imencode(".png", vis)
+    return Response(png.tobytes(), media_type="image/png", headers={"Cache-Control": "public, max-age=3600"})
 
 
 @app.get("/dataset/{label}/{filename}")

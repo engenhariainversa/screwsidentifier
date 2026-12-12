@@ -304,3 +304,24 @@ def test_yellow_background_mode_finds_gold_screw_under_uneven_light():
     assert det.status == "ok"
     x, y, w, h = det.bbox
     assert abs(x - 52) <= 8 and abs(y - 52) <= 8 and abs(w - 187) <= 10 and abs(h - 207) <= 10
+
+
+def test_dataset_gallery_lists_segmentation_status_and_serves_processed_image(monkeypatch, tmp_path):
+    from app import dataset, server
+
+    monkeypatch.setattr(dataset, "DATASET_DIR", tmp_path)
+    monkeypatch.setattr(server, "DATASET_DIR", tmp_path)
+    monkeypatch.setattr(server.config, "get", lambda: {**DEFAULTS, "min_area": 500})
+    dataset.save_image("arruela", washer(r=90), prefix="cam")
+
+    items = server.list_class_images("arruela")
+    assert len(items) == 1
+    assert items[0]["status"] == "ok" and items[0]["holes"] == 1
+    assert items[0]["processed_url"].endswith(f"?v={dataset.segmentation_version(server.config.get())}")
+
+    res = server.processed_image("arruela", items[0]["file"])
+    vis = cv2.imdecode(np.frombuffer(res.body, np.uint8), cv2.IMREAD_COLOR)
+    assert res.media_type == "image/png" and vis.shape[:2] == washer(r=90).shape[:2]
+    assert (vis[..., 1] > 150).any()  # contorno verde desenhado
+    with pytest.raises(server.HTTPException):
+        server.processed_image("arruela", "../../config.json")

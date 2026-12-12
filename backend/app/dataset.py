@@ -119,6 +119,32 @@ def check_image(img: np.ndarray, cfg: dict) -> str:
     return det.status
 
 
+SEGMENTATION_KEYS = ("threshold_mode", "threshold_value", "invert", "blur", "morph_kernel", "min_area", "border_margin")
+
+
+def segmentation_version(cfg: dict) -> str:
+    """Identifica a configuração de segmentação (para o navegador não reaproveitar a imagem antiga)."""
+    import hashlib
+
+    raw = "|".join(f"{k}={cfg.get(k)}" for k in SEGMENTATION_KEYS)
+    return hashlib.sha1(raw.encode()).hexdigest()[:10]
+
+
+def render_processed(img: np.ndarray, cfg: dict) -> tuple[np.ndarray, object]:
+    """Imagem "processada" de uma amostra: a máscara da segmentação (peça branca, fundo preto)
+    com o contorno da peça em verde e os furos em ciano; peça recusada fica em vermelho."""
+    det, mask = analyze_image(img, cfg)
+    vis = cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR)
+    vis = (vis * 0.55).astype(np.uint8)  # máscara mais escura, para o contorno aparecer
+    if det.contour is not None:
+        color = (80, 200, 60) if det.status == "ok" else (60, 60, 230)
+        thick = max(2, round(max(img.shape[:2]) / 160))
+        cv2.drawContours(vis, [det.contour], -1, color, thick)
+        if det.holes:
+            cv2.drawContours(vis, det.holes, -1, (230, 200, 40), thick)
+    return vis, det
+
+
 def load_features(cfg: dict) -> tuple[np.ndarray, np.ndarray, list[dict]]:
     """Extrai features de todas as imagens do dataset com a config atual."""
     X, y, skipped = [], [], []
