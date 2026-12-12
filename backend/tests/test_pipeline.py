@@ -1,0 +1,217 @@
+"""Testes do pipeline com peças sintéticas (sem câmera)."""
+import cv2
+import numpy as np
+import pytest
+
+from app.classifier import MODEL_LABELS, make_estimator
+from app.config import DEFAULTS
+from app.vision import analyze_image
+
+CFG = {**DEFAULTS, "min_area": 500}
+
+
+def canvas():
+    img = np.full((400, 400, 3), 40, np.uint8)  # fundo escuro
+    return img
+
+
+def washer(cx=200, cy=200, r=80):
+    img = canvas()
+    cv2.circle(img, (cx, cy), r, (230, 230, 230), -1)
+    cv2.circle(img, (cx, cy), r // 2, (40, 40, 40), -1)
+    return img
+
+
+def nut(cx=200, cy=200, r=80, angle=0.0):
+    img = canvas()
+    pts = np.array([[cx + r * np.cos(angle + k * np.pi / 3), cy + r * np.sin(angle + k * np.pi / 3)] for k in range(6)], np.int32)
+    cv2.fillPoly(img, [pts], (230, 230, 230))
+    cv2.circle(img, (cx, cy), r // 2, (40, 40, 40), -1)
+    return img
+
+
+def screw(angle=0.0):
+    img = canvas()
+    cv2.rectangle(img, (190, 110), (210, 300), (230, 230, 230), -1)  # corpo
+    cv2.rectangle(img, (170, 95), (230, 115), (230, 230, 230), -1)  # cabeça
+    M = cv2.getRotationMatrix2D((200, 200), np.degrees(angle), 1.0)
+    return cv2.warpAffine(img, M, (400, 400), borderValue=(40, 40, 40))
+
+
+def test_valid_washer_has_one_hole():
+    det, _ = analyze_image(washer(), CFG)
+    assert det.status == "ok"
+    assert len(det.holes) == 1
+    assert det.features is not None
+
+
+def test_light_background_is_inverted_automatically():
+    det, _ = analyze_image(255 - washer(), CFG)
+    assert det.status == "ok" and len(det.holes) == 1
+
+
+def test_part_cut_by_roi_border_is_discarded():
+    det, _ = analyze_image(washer(cx=370), CFG)
+    assert det.status == "cut"
+
+
+def test_small_part_is_discarded():
+    det, _ = analyze_image(washer(r=10), CFG)
+    assert det.status == "small"
+
+
+def test_empty_roi():
+    det, _ = analyze_image(canvas(), CFG)
+    assert det.status == "empty"
+
+
+@pytest.mark.parametrize("name", list(MODEL_LABELS))
+def test_models_separate_synthetic_classes(name):
+    from sklearn.model_selection import cross_val_score
+    from sklearn.pipeline import Pipeline
+    from sklearn.preprocessing import StandardScaler
+
+    rng = np.random.default_rng(0)
+    X, y = [], []
+    for i in range(12):
+        a = rng.uniform(0, np.pi)
+        r = int(rng.integers(70, 90))
+        for label, img in (("arruela", washer(r=r)), ("porca", nut(r=r, angle=a)), ("parafuso", screw(a))):
+            det, _ = analyze_image(img, CFG)
+            assert det.features is not None, label
+            X.append(det.features)
+            y.append(label)
+    pipe = Pipeline([("s", StandardScaler()), ("c", make_estimator(name, 12))])
+    assert cross_val_score(pipe, np.array(X), np.array(y), cv=4).mean() > 0.9
+
+
+def test_novelty_rejects_unknown_shape(tmp_path, monkeypatch):
+    from app import classifier
+
+    monkeypatch.setattr(classifier, "MODELS_DIR", tmp_path)
+    rng = np.random.default_rng(0)
+    X, y = [], []
+    for _ in range(12):
+        a = rng.uniform(0, np.pi)
+        r = int(rng.integers(70, 90))
+        for label, img in (("arruela", washer(r=r)), ("porca", nut(r=r, angle=a)), ("parafuso", screw(a))):
+            X.append(analyze_image(img, CFG)[0].features)
+            y.append(label)
+    classifier.train("knn", np.array(X), np.array(y))
+    model = classifier.ActiveModel()
+    model.load("knn")
+
+    known = model.predict(analyze_image(washer(r=80), CFG)[0].features)
+    assert known["label"] == "arruela" and not known["novel"]
+
+    tri = canvas()
+    cv2.fillPoly(tri, [np.array([[200, 80], [320, 300], [80, 300]], np.int32)], (230, 230, 230))
+    unknown = model.predict(analyze_image(tri, CFG)[0].features)
+    assert unknown["novel"], unknown
+
+
+def test_clear_images_keeps_classes(tmp_path, monkeypatch):
+    from app import dataset
+
+    monkeypatch.setattr(dataset, "DATASET_DIR", tmp_path)
+    for label in ("arruela", "porca"):
+        for _ in range(3):
+            dataset.save_image(label, washer())
+    assert dataset.clear_images("arruela") == 3
+    assert dataset.summary() == {"arruela": 0, "porca": 3}
+    assert dataset.clear_images() == 3
+    assert dataset.summary() == {"arruela": 0, "porca": 0}
+
+
+def multi_scene():
+    """Arruela à esquerda, porca à direita e uma arruela cortada pela borda inferior."""
+    img = np.full((400, 700, 3), 40, np.uint8)
+    cv2.circle(img, (150, 150), 70, (230, 230, 230), -1)
+    cv2.circle(img, (150, 150), 35, (40, 40, 40), -1)
+    pts = np.array([[480 + 70 * np.cos(k * np.pi / 3), 160 + 70 * np.sin(k * np.pi / 3)] for k in range(6)], np.int32)
+    cv2.fillPoly(img, [pts], (230, 230, 230))
+    cv2.circle(img, (480, 160), 30, (40, 40, 40), -1)
+    cv2.circle(img, (330, 390), 50, (230, 230, 230), -1)
+    return img
+
+
+def test_find_parts_returns_every_object():
+    from app.vision import find_parts, segment
+
+    dets = find_parts(segment(multi_scene(), CFG), CFG)
+    assert sorted(d.status for d in dets) == ["cut", "ok", "ok"]
+    assert all(len(d.holes) == 1 for d in dets if d.status == "ok")
+
+
+def test_engine_reports_all_objects_and_crops_each(tmp_path):
+    from app.classifier import ActiveModel
+    from app.config import ConfigStore
+    from app.engine import Engine
+
+    store = ConfigStore(tmp_path / "config.json")
+    store.update({"roi": {"x": 0, "y": 0, "w": 1, "h": 1}, "min_area": 500, "multi_object": True})
+    eng = Engine(store, ActiveModel())
+    eng._process(multi_scene(), store.get())
+    _, res = eng.snapshot()
+    assert [o["status"] for o in res["objects"]] == ["ok", "cut", "ok"]  # ordenado da esquerda p/ direita
+    assert res["status"] == "ok" and res["primary_id"] in (1, 3)
+    for oid in (1, 3):
+        crop, status = eng.get_object_crop(oid)
+        assert status == "ok"
+        det, _ = analyze_image(crop, store.get())
+        assert det.status == "ok"  # o recorte salvo para o dataset contém a peça inteira
+    assert eng.get_object_crop(2) == (None, "cut")
+
+    store.update({"multi_object": False})
+    eng._process(multi_scene(), store.get())
+    assert len(eng.snapshot()[1]["objects"]) == 1
+
+
+def yellow_scene_with_grey_nut(noise=True):
+    """Porca cinza com o MESMO brilho do fundo amarelo (caso real que falhava no Otsu em cinza)."""
+    bg_bgr = np.array([40, 180, 200], np.uint8)  # amarelo
+    lum = int(round(0.114 * 40 + 0.587 * 180 + 0.299 * 200))
+    img = np.empty((300, 400, 3), np.uint8)
+    img[:] = bg_bgr
+    pts = np.array([[200 + 60 * np.cos(k * np.pi / 3), 150 + 60 * np.sin(k * np.pi / 3)] for k in range(6)], np.int32)
+    cv2.fillPoly(img, [pts], (lum, lum, lum))
+    cv2.circle(img, (200, 150), 25, tuple(int(v) for v in bg_bgr), -1)
+    if noise:
+        img = np.clip(img.astype(np.int16) + np.random.default_rng(0).normal(0, 3, img.shape), 0, 255).astype(np.uint8)
+    return img
+
+
+def test_background_mode_finds_part_with_same_brightness_as_background():
+    det, _ = analyze_image(yellow_scene_with_grey_nut(), {**CFG, "threshold_mode": "background"})
+    assert det.status == "ok" and len(det.holes) == 1
+    det_gray, _ = analyze_image(yellow_scene_with_grey_nut(), {**CFG, "threshold_mode": "otsu"})
+    assert not (det_gray.status == "ok" and len(det_gray.holes) == 1)  # em cinza a porca se perde
+
+
+def test_background_mode_on_empty_noisy_roi_finds_nothing():
+    img = np.full((300, 400, 3), (40, 180, 200), np.uint8)
+    img = np.clip(img.astype(np.int16) + np.random.default_rng(1).normal(0, 4, img.shape), 0, 255).astype(np.uint8)
+    det, _ = analyze_image(img, {**CFG, "threshold_mode": "background"})
+    assert det.status in ("empty", "small") and det.area < CFG["min_area"]
+
+
+def test_shape_only_model_is_scale_invariant(tmp_path, monkeypatch):
+    """Treina com peças de um tamanho e reconhece a mesma peça bem maior (câmera mais perto)."""
+    from app import classifier
+
+    monkeypatch.setattr(classifier, "MODELS_DIR", tmp_path)
+    rng = np.random.default_rng(0)
+    X, y = [], []
+    for _ in range(10):
+        a = rng.uniform(0, np.pi)
+        r = int(rng.integers(45, 55))
+        for label, img in (("arruela", washer(r=r)), ("porca", nut(r=r, angle=a)), ("parafuso", screw(a))):
+            X.append(analyze_image(img, CFG)[0].features)
+            y.append(label)
+    classifier.train("svm", np.array(X), np.array(y), use_size=False)
+    model = classifier.ActiveModel()
+    model.load("svm")
+
+    big = cv2.resize(screw(0.7), None, fx=1.6, fy=1.6)[100:540, 100:540]  # parafuso 60% maior
+    assert model.predict(analyze_image(big, CFG)[0].features)["label"] == "parafuso"
+    assert model.predict(analyze_image(washer(r=110), CFG)[0].features)["label"] == "arruela"
